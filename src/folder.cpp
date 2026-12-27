@@ -8,6 +8,9 @@
 #include <KIO/ApplicationLauncherJob>
 #include "opening.h"
 #include <KService>
+#include <QDirIterator>
+#include <QSaveFile>
+#include <poppler-qt6.h>
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
@@ -16,6 +19,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImageReader>
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QProcess>
@@ -62,6 +66,35 @@ QMimeData *toClipboard(const QList<QByteArray> &paths, bool cutOut)
     m->setText(text.join(u'\n'));
     return m;
 }
+// Changes only the orientation mark, adds it when the photo has none
+bool turnJpeg(QByteArray &b, bool toRight)
+{
+    static constexpr uchar right[] = {0, 6, 7, 8, 5, 2, 3, 4, 1}, left[] = {0, 8, 5, 6, 7, 4, 1, 2, 3};
+    const auto next = [&](int o) { return (toRight ? right : left)[o >= 1 && o <= 8 ? o : 1]; };
+    const auto at = [&](qsizetype i) { return i >= 0 && i < b.size() ? uchar(b[i]) : 0; };
+    if (at(0) != 0xff || at(1) != 0xd8)
+        return false;
+    for (qsizetype i = 2; at(i) == 0xff && at(i + 1) != 0xda && i + 4 < b.size(); i += 2 + (at(i + 2) << 8 | at(i + 3))) {
+        if (at(i + 1) != 0xe1 || b.mid(i + 4, 6) != QByteArray("Exif\0\0", 6))
+            continue;
+        const qsizetype t = i + 10;
+        const bool small = b.mid(t, 2) == "II";
+        const auto two = [&](qsizetype k) { return small ? at(k) | at(k + 1) << 8 : at(k) << 8 | at(k + 1); };
+        const auto four = [&](qsizetype k) { return small ? qint64(two(k)) | qint64(two(k + 2)) << 16 : qint64(two(k)) << 16 | qint64(two(k + 2)); };
+        const auto list = t + four(t + 4);
+        for (int k = 0; k < two(list); ++k)
+            if (const auto e = list + 2 + 12 * k; two(e) == 0x112 && e + 10 < b.size()) {
+                b[e + (small ? 8 : 9)] = char(next(two(e + 8)));
+                return true;
+            }
+        // Other data without the mark: a second block would not be read
+        return false;
+    }
+    QByteArray mark = QByteArray::fromHex("ffe100224578696600004d4d002a00000008000101120003000000010000000000000000");
+    mark[29] = char(next(1));
+    b.insert(2, mark);
+    return true;
+}
 QString dayDate(qint64 s)
 {
     if (s <= 0)
@@ -103,10 +136,44 @@ Folder::Folder(Work *work, Spots *spots, QObject *parent)
         m_searching.emplace(core::search(slice(m_path), ruststr(m_searchedText.toUtf8()), m_dismissed));
         m_searchTick.start();
     });
+    setupTicker(m_recentDelay, 60, true, [this] { readRecent(); });
+    setupTicker(m_contentsDelay, 90, true, [this] { readContents(); });
+    connect(this, &Folder::selectionChanged, this, [this] {
+        const auto c = singlePath();
+        if (!m_contents.isEmpty() && m_contents.value(u"path"_s).toByteArray() != c) {
+            m_contents.clear();
+            Q_EMIT contentsChanged();
+        }
+        // Our own save must not move the cursor in the text
+        if (m_contents.contains(u"text"_s) && QFileInfo(QFile::decodeName(c)).lastModified().toMSecsSinceEpoch() == m_contents.value(u"time"_s).toLongLong())
+            return;
+        m_contentsDelay.start();
+    });
+    connect(this, &Folder::pathChanged, this, &Folder::tabsChanged);
+    connect(m_work, &Work::packProgress, this, [this](const QByteArray &goal, qreal ratio) {
+        if (!m_packing.contains(goal) || m_packing[goal] == ratio)
+            return;
+        m_packing[goal] = ratio;
+        if (const int i = owner(goal) == m_path ? find(nameFrom(goal)) : -1; i >= 0)
+            Q_EMIT dataChanged(index(i), index(i), {Progress, Extent});
+    });
+    connect(m_work, &Work::packEnd, this, [this](const QByteArray &goal, bool success) {
+        m_packing.remove(goal);
+        if (success)
+            m_ready << goal;
+        restore();
+    });
     connect(m_spots, &Spots::open_up, this, [this](const QByteArray &c) { go(c); });
     // An open folder would block ejecting the drive
-    connect(m_spots, &Spots::ejecting, this, [this](const QByteArray &c) { if (m_path == c || m_path.startsWith(c + '/')) go(QFile::encodeName(QDir::homePath())); });
+    connect(m_spots, &Spots::ejecting, this, [this](const QByteArray &c) { 
+        const auto on = [&](const QByteArray &p) { return p == c || p.startsWith(c + '/'); };
+        for (int i = 0; i < m_tabs.size(); ++i)
+            if (i != m_tab && on(tabPath(i)))
+                m_tabs[i] = {{StopPoint{home(), {}}}, 0};
+        if (on(m_path)) go(home()); else Q_EMIT tabsChanged();
+    });
     connect(m_work, &Work::done, this, [this](core::Work p, const QList<QByteArray> &created_items, bool back) {
+        m_spots->refresh();
         if (p == core::Work::Opening) {
             for (const auto &c : created_items) {
                 // Edits would not return to the archive, so the program saves them elsewhere
@@ -119,9 +186,12 @@ Folder::Folder(Work *work, Spots *spots, QObject *parent)
         // Extracted from the open archive: show where it is
         if (p == core::Work::Extracting && !back && inArchive() && !created_items.isEmpty() && owner(created_items[0]) == owner(m_archive))
             return go(owner(m_archive), nameFrom(created_items[0]));
+        if (isHome())
+            // The finished row plays first, then the file joins the recent ones
+            m_recentDelay.start(p == core::Work::Packing ? 1500 : 60);
         QList<QByteArray> here;
         for (const auto &c : created_items)
-            if (owner(c) == m_path)
+            if (p != core::Work::Packing && owner(c) == m_path)
                 here << nameFrom(c);
         if (!here.isEmpty())
             m_selectAfter = here;
@@ -157,29 +227,9 @@ void Folder::begin(const QStringList &arguments)
 }
 
 
-QVariantList Folder::pictures() const
-{
-    if (inTrash() || inArchive() || !m_searchedText.isEmpty())
-        return {};
-    QList<int> best;
-    for (int i = 0; i < count(); ++i) {
-        const auto &p = m_entries[i];
-        if (p.folder || !p.mime.startsWith(u"image/"_s) || (best.size() == 3 && p.changed <= m_entries[best[2]].changed) || Previews::previewAddress({}, p.mime, 0, p.extent).isEmpty())
-            continue;
-        best.insert(std::upper_bound(best.begin(), best.end(), i, [this](int a, int b) { return m_entries[a].changed > m_entries[b].changed; }), i);
-        best.resize(qMin<qsizetype>(best.size(), 3));
-    }
-    if (best.size() < 3)
-        return {};
-    QVariantList v;
-    for (int i : best)
-        v << QVariantMap{{u"line"_s, i}, {u"label"_s, m_entries[i].label}, {u"preview"_s, Previews::previewAddress(entryPath(i), m_entries[i].mime, m_entries[i].changed, m_entries[i].extent, 512)}};
-    return v;
-}
-
 QHash<int, QByteArray> Folder::roleNames() const
 {
-    return {{Label, "label"}, {Icon, "icon"}, {IsFolder, "isFolder"}, {Changed, "changedText"}, {Extent, "sizeText"}, {ChosenCount, "chosenCount"}, {MutedLook, "mutedLook"}, {LinkItem, "link"}, {Preview, "preview"}, {HistoryPos, "kde"}};
+    return {{Label, "label"}, {Icon, "icon"}, {IsFolder, "isFolder"}, {Changed, "changedText"}, {Extent, "sizeText"}, {ChosenCount, "chosenCount"}, {MutedLook, "mutedLook"}, {LinkItem, "link"}, {Preview, "preview"}, {HistoryPos, "kde"}, {Progress, "progress"}};
 }
 
 QString Folder::mimeIcon(const QString &mime)
@@ -203,9 +253,10 @@ QVariant Folder::data(const QModelIndex &index, int role) const
     case Icon: return p.folder ? (p.icon.isEmpty() ? u"folder"_s : p.icon) : mimeIcon(p.mime);
     case IsFolder: return p.folder;
     case Changed: return dayDate(p.changed);
-    case Extent: return !p.folder ? sizeText(p.extent) : p.count >= 0 ? tr("%n item(s)", nullptr, int(p.count)) : QString();
+    case Extent: return p.busy ? QString::number(int(m_packing.value(entryPath(index.row())) * 100)) + u"\u00a0%"_s : !p.folder ? sizeText(p.extent) : p.count >= 0 ? tr("%n item(s)", nullptr, int(p.count)) : QString();
     case ChosenCount: return m_chosen.contains(p.name);
-    case MutedLook: return p.concealed || p.is_broken || m_cutEntries.contains(entryPath(index.row()));
+    case Progress: return p.busy ? m_packing.value(entryPath(index.row())) : -1.0;
+    case MutedLook: return p.busy || p.concealed || p.is_broken || m_cutEntries.contains(entryPath(index.row()));
     case LinkItem: return p.link;
     case Preview: return p.folder || inArchive() ? QString() : Previews::previewAddress(entryPath(index.row()), p.mime, p.changed, p.extent);
     case HistoryPos: {
@@ -228,10 +279,104 @@ Folder::Entry Folder::fromCore(const core::Entry &p)
 }
 
 
+void Folder::keepPlace()
+{
+    if (!m_switching && m_order >= 0 && m_order < m_history.size() && m_cursor >= 0 && m_searchedText.isEmpty())
+        m_history[m_order].chosen = m_entries.value(m_cursor).name;
+}
+QByteArray Folder::tabPath(int i) const
+{
+    if (i == m_tab && !m_switching)
+        return m_path;
+    const auto &k = i == m_tab ? m_history : m_tabs[i].history;
+    return k.value(i == m_tab ? m_order : m_tabs[i].order).path;
+}
+QVariantList Folder::tabs() const
+{
+    QVariantList v;
+    const auto spots = m_spots->spots();
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const auto c = tabPath(i);
+        const auto d = composeSegments(c);
+        QString character = u"folder"_s;
+        for (const auto &m : spots)
+            if (m.toMap().value(u"path"_s).toByteArray() == c)
+                character = m.toMap().value(u"character"_s).toString();
+        v << QVariantMap{{u"label"_s, d.isEmpty() ? QString() : d.last().toMap().value(u"label"_s)}, {u"character"_s, character}, {u"path"_s, QFile::decodeName(c)}};
+    }
+    return v;
+}
+void Folder::show(int i)
+{
+    m_tab = i;
+    m_history = m_tabs[i].history;
+    m_order = m_tabs[i].order;
+    const auto p = m_history.value(m_order);
+    m_selectAfter = p.chosen.isEmpty() ? QList<QByteArray>() : QList{p.chosen};
+    m_renameAfter = false;
+    m_switching = true;
+    m_waiting.start();
+    load(p.path, m_order);
+    Q_EMIT tabsChanged();
+}
+void Folder::setTab(int i)
+{
+    if (i < 0 || i >= m_tabs.size() || i == m_tab)
+        return;
+    keepPlace();
+    m_tabs[m_tab] = {m_history, m_order};
+    show(i);
+}
+void Folder::openTab(const QByteArray &path)
+{
+    keepPlace();
+    m_tabs[m_tab] = {m_history, m_order};
+    m_tabs.insert(m_tab + 1, {{StopPoint{path, {}}}, 0});
+    show(m_tab + 1);
+}
+void Folder::newTab(int line) { if (line < 0 || isFolder(line)) openTab(line < 0 ? home() : entryPath(line)); }
+void Folder::newTabAt(int spot)
+{
+    if (const auto c = m_spots->spots().value(spot).toMap().value(u"path"_s).toByteArray(); !c.isEmpty())
+        openTab(c);
+}
+bool Folder::closeTab(int i)
+{
+    if (m_tabs.size() < 2 || i < 0 || i >= m_tabs.size())
+        return false;
+    if (i == m_tab)
+        m_tabs[i] = {m_history, m_order};
+    m_closed << m_tabs.takeAt(i);
+    if (i == m_tab)
+        show(qMin(i, int(m_tabs.size()) - 1));
+    else {
+        m_tab -= i < m_tab;
+        Q_EMIT tabsChanged();
+    }
+    return true;
+}
+void Folder::reopenTab()
+{
+    if (m_closed.isEmpty())
+        return;
+    keepPlace();
+    m_tabs[m_tab] = {m_history, m_order};
+    m_tabs << m_closed.takeLast();
+    show(int(m_tabs.size()) - 1);
+}
+void Folder::moveTab(int od, int to)
+{
+    if (od == to || od < 0 || to < 0 || od >= m_tabs.size() || to >= m_tabs.size())
+        return;
+    m_tabs.move(od, to);
+    m_tab = m_tab == od ? to : m_tab - (od < m_tab && to >= m_tab) + (od > m_tab && to <= m_tab);
+    Q_EMIT tabsChanged();
+}
+void Folder::dropOnTab(const QList<QUrl> &addresses, int i, int possible) { if (i >= 0 && i < m_tabs.size()) dropInto(addresses, tabPath(i), possible); }
+
 void Folder::go(const QByteArray &path, const QByteArray &toSelect, int order)
 {
-    if (m_order >= 0 && m_order < m_history.size() && m_cursor >= 0 && m_searchedText.isEmpty())
-        m_history[m_order].chosen = m_entries.value(m_cursor).name;
+    keepPlace();
     m_selectAfter = toSelect.isEmpty() ? QList<QByteArray>() : QList{toSelect};
     m_renameAfter = false;
     m_waiting.start();
@@ -267,7 +412,7 @@ void Folder::load(const QByteArray &path, int order)
     }
     if (!archive.isEmpty() && !m_archiveContents)
         m_archiveContents = std::make_shared<Archive>(Archive{archive, changed, extent, core::archive(slice(archive))});
-    m_threads.start([=, this, contents = m_archiveContents, dismissed = m_dismissed, descending = m_descending, freshOne = path != m_path] {
+    m_threads.start([=, this, contents = m_archiveContents, dismissed = m_dismissed, descending = m_descending, freshOne = m_switching || path != m_path, switching = m_switching] {
         // Watch starts before reading, so changes in between are not lost
         std::shared_ptr<rust::Box<core::Watcher>> watcher;
         if (freshOne)
@@ -288,7 +433,7 @@ void Folder::load(const QByteArray &path, int order)
             m_reader = false;
             m_waiting.stop();
             m_loading = false;
-            const bool elsewhere = path != m_path || order != m_order;
+            const bool elsewhere = switching || path != m_path || order != m_order;
             // The folder vanished: show the nearest existing one
             if (!elsewhere && s.error == core::Kind::Missing && path != "/")
                 return go(owner(path), {}, m_order);
@@ -310,6 +455,8 @@ void Folder::load(const QByteArray &path, int order)
                 m_chosen.clear();
                 m_editedRow.clear();
                 m_path = path;
+                m_peeked = -1;
+                m_switching = false;
                 m_archive = archive;
                 endResetModel();
                 m_segments = composeSegments(path);
@@ -352,8 +499,14 @@ void Folder::receive(const List &s)
     auto newer = s.entries;
     if (m_matches)
         newer.removeIf([this](const Entry &p) { return !p.folder && !m_matches(p.label, p.mime); });
+    addPacking(newer);
     align(std::move(newer));
+    if (isHome() && !m_recentDelay.isActive())
+        m_recentDelay.start(60);
     Q_EMIT changed();
+    for (const auto &goal : std::exchange(m_ready, {}))
+        if (const int i = owner(goal) == m_path ? find(nameFrom(goal)) : -1; i >= 0)
+            Q_EMIT packed(i);
     if (!m_selectAfter.isEmpty()) {
         const auto names = std::exchange(m_selectAfter, {});
         selectNames(names);
@@ -362,6 +515,28 @@ void Folder::receive(const List &s)
     }
     supplementDetails();
 }
+
+// Archives being written stand where they will end up
+void Folder::addPacking(QList<Entry> &list)
+{
+    if (inArchive() || inTrash() || !m_searchedText.isEmpty())
+        return;
+    for (auto g = m_packing.cbegin(); g != m_packing.cend(); ++g) {
+        const auto name = nameFrom(g.key());
+        if (owner(g.key()) != m_path || std::any_of(list.cbegin(), list.cend(), [&](const Entry &p) { return p.name == name; }))
+            continue;
+        Entry n{name, {}, QString::fromUtf8(name), u"application/zip"_s, {}, false, false, false, false, 0, QDateTime::currentSecsSinceEpoch()};
+        n.busy = true;
+        const auto mine = n.label.toUtf8();
+        qsizetype i = 0;
+        while (i < list.size() && (list[i].folder || (m_basedOn == 1 ? !m_descending : [&] {
+            const auto other = list[i].label.toUtf8();
+            return m_basedOn == 0 && m_descending ? core::precedes(ruststr(mine), ruststr(other)) : core::precedes(ruststr(other), ruststr(mine)); }())))
+            ++i;
+        list.insert(i, n);
+    }
+}
+void Folder::cancelPack(int line) { if (busy(line)) m_work->cancelPack(entryPath(line)); }
 
 // Change only what differs so the list does not jump and selection stays
 void Folder::align(QList<Entry> &&newer)
@@ -555,7 +730,15 @@ int Folder::spot() const
     for (int i = 0; i < spots.size(); ++i)
         if (spots[i].toMap().value(u"path"_s).toByteArray() == m_path)
             return i;
-    return -1;
+    // Deeper folders light up the nearest place, Home is too general
+    qsizetype best = 1;
+    int found = -1;
+    for (int i = 0; i < spots.size(); ++i)
+        if (const auto c = spots[i].toMap().value(u"path"_s).toByteArray(); c != home() && c.size() > best && m_path.startsWith(c + '/')) {
+            best = c.size();
+            found = i;
+        }
+    return found;
 }
 
 QString Folder::goToText(const QString &t)
@@ -687,15 +870,17 @@ void Folder::selectNames(const QList<QByteArray> &names)
 }
 void Folder::selection(int line, bool addButton, bool span)
 {
-    if (line < 0 || line >= count())
+    if (line < 0 || line >= count() || busy(line))
         return;
+    m_peeked = -1;
     if (span) {
         const int od = m_anchor >= 0 ? m_anchor : qMax(0, m_cursor);
         m_anchor = od;
         if (!addButton)
             m_chosen.clear();
         for (int i = qMin(od, line); i <= qMax(od, line); ++i)
-            m_chosen << m_entries[i].name;
+            if (!busy(i))
+                m_chosen << m_entries[i].name;
     } else {
         m_anchor = line;
         const auto &j = m_entries[line].name;
@@ -709,15 +894,18 @@ void Folder::selection(int line, bool addButton, bool span)
 }
 void Folder::selectAll()
 {
+    m_peeked = -1;
     for (const auto &p : std::as_const(m_entries))
-        m_chosen << p.name;
+        if (!p.busy)
+            m_chosen << p.name;
     selectionEdited();
 }
 void Folder::cancelSelection()
 {
     m_anchor = -1;
-    if (m_chosen.isEmpty())
+    if (m_chosen.isEmpty() && m_peeked < 0)
         return;
+    m_peeked = -1;
     m_chosen.clear();
     selectionEdited();
 }
@@ -731,7 +919,7 @@ void Folder::rectangle(const QList<int> &lines)
 {
     auto v = m_base;
     for (const int i : lines)
-        if (i >= 0 && i < count())
+        if (i >= 0 && i < count() && !busy(i))
             v << m_entries[i].name;
     if (v == m_chosen)
         return;
@@ -745,6 +933,9 @@ void Folder::shiftCursor(int destination, bool span, bool cursorOnly)
     if (m_entries.isEmpty())
         return;
     destination = qBound(0, destination, count() - 1);
+    // An archive being written is stepped over
+    if (busy(destination))
+        destination = qBound(0, destination + (destination < m_cursor ? -1 : 1), count() - 1);
     if (cursorOnly)
         setCursor(destination);
     else
@@ -768,6 +959,8 @@ void Folder::jumpToCharacter(const QString &t)
 QList<QByteArray> Folder::chosenPaths() const
 {
     QList<QByteArray> v;
+    if (m_chosen.isEmpty() && m_peeked >= 0 && m_peeked < m_recent.size())
+        return {m_recent[m_peeked].name};
     for (int i = 0; i < count(); ++i)
         if (m_chosen.contains(m_entries[i].name))
             v << entryPath(i);
@@ -793,7 +986,7 @@ QString Folder::summary() const
 
 void Folder::open_up(int i)
 {
-    if (i < 0 || i >= count())
+    if (i < 0 || i >= count() || busy(i))
         return;
     if (inTrash())
         return m_work->reportError(tr("Restore the item first, then it can be opened."));
@@ -808,6 +1001,8 @@ void Folder::open_up(int i)
 }
 void Folder::openSelection()
 {
+    if (m_chosen.isEmpty() && m_peeked >= 0)
+        return openRecent(m_peeked);
     if (howManyChosen() == 1 || inTrash())
         return open_up(m_chosen.isEmpty() ? -1 : find(*m_chosen.cbegin()));
     if (m_matches)
@@ -855,10 +1050,10 @@ void Folder::openFile(const QByteArray &path, const QString &mime)
 QVariantList Folder::programs() const
 {
     QVariantList v;
-    const int i = m_chosen.isEmpty() ? -1 : find(*m_chosen.cbegin());
-    if (i < 0)
+    const auto *p = !m_chosen.isEmpty() && find(*m_chosen.cbegin()) >= 0 ? &m_entries[find(*m_chosen.cbegin())] : single();
+    if (!p)
         return v;
-    const auto services = KApplicationTrader::queryByMimeType(m_entries[i].folder ? u"inode/directory"_s : m_entries[i].mime);
+    const auto services = KApplicationTrader::queryByMimeType(p->folder ? u"inode/directory"_s : p->mime);
     for (const auto &s : services)
         if (v.size() < 10)
             v << QVariantMap{{u"label"_s, s->name()}, {u"id"_s, s->storageId()}};
@@ -883,7 +1078,7 @@ void Folder::openInNewWindow(int i) { if (isFolder(i)) launchWindow(entryPath(i)
 
 void Folder::copy(bool cutOut)
 {
-    if (!m_chosen.isEmpty() && !inTrash())
+    if (!chosenPaths().isEmpty() && !inTrash())
         QGuiApplication::clipboard()->setMimeData(selectionToClipboard(cutOut));
 }
 QMimeData *Folder::selectionToClipboard(bool cutOut) const
@@ -968,7 +1163,7 @@ void Folder::transfer(const QList<QByteArray> &co, const QByteArray &destination
 
 void Folder::toTrash()
 {
-    if (inTrash() || inArchive() || m_chosen.isEmpty())
+    if (inTrash() || inArchive() || chosenPaths().isEmpty())
         return;
     m_work->launch([c = chosenPaths()](const core::Core &j) { return j.to_trash(toCore(c)); }, false);
 }
@@ -1028,7 +1223,21 @@ void Folder::pack()
         name.truncate(i);
     if (name.isEmpty())
         name = tr("Archive").toUtf8();
-    m_work->launch([co, goal = join(kde, name.left(240) + ".zip")](const core::Core &j) { return j.pack(toCore(co), slice(goal)); }, true);
+    name.truncate(240);
+    QByteArray goal = bytes(core::vacant(slice(join(kde, name + ".zip"))));
+    for (int n = 2; m_packing.contains(goal); ++n)
+        goal = bytes(core::vacant(slice(join(kde, name + " (" + QByteArray::number(n) + ").zip"))));
+    m_packing[goal] = 0;
+    cancelSelection();
+    if (kde == m_path && m_searchedText.isEmpty()) {
+        auto list = m_entries;
+        addPacking(list);
+        align(std::move(list));
+        Q_EMIT changed();
+        if (const int i = find(nameFrom(goal)); i >= 0)
+            Q_EMIT reveal(i);
+    }
+    m_work->pack(goal, [co, goal](const core::Core &j) { return j.pack(toCore(co), slice(goal)); });
 }
 QString Folder::titleProblem(const QString &name) const
 {
@@ -1111,5 +1320,194 @@ void Folder::release(const QList<QUrl> &addresses, int line, int possible)
     if (canDrop(line))
         dropInto(addresses, line >= 0 ? entryPath(line) : m_path, possible);
 }
+void Folder::moveTo(int spot)
+{
+    if (const auto c = m_spots->spots().value(spot).toMap().value(u"path"_s).toByteArray(); c == TrashPath)
+        toTrash();
+    else if (!c.isEmpty() && !inTrash() && !inArchive())
+        transfer(chosenPaths(), c, true);
+}
 void Folder::dropOnSegment(const QList<QUrl> &addresses, int band, int possible) { dropInto(addresses, m_segments.value(band).toMap().value(u"path"_s).toByteArray(), possible); }
 void Folder::dropOnLocation(const QList<QUrl> &addresses, int spot, int possible) { dropInto(addresses, m_spots->spots().value(spot).toMap().value(u"path"_s).toByteArray(), possible); }
+
+
+bool Folder::isHome() const { return m_path == home(); }
+const Folder::Entry *Folder::single() const
+{
+    if (m_chosen.size() == 1)
+        if (const int i = find(*m_chosen.cbegin()); i >= 0)
+            return &m_entries[i];
+    return m_chosen.isEmpty() && m_peeked >= 0 && m_peeked < m_recent.size() ? &m_recent[m_peeked] : nullptr;
+}
+QByteArray Folder::singlePath() const { const auto *p = single(); return p ? join(m_path, p->name) : QByteArray(); }
+
+QVariantMap Folder::detail() const
+{
+    const auto *p = single();
+    if (!p) {
+        if (m_chosen.isEmpty())
+            return {{u"count"_s, 0}};
+        quint64 b = 0;
+        bool folder = false;
+        QStringList icons;
+        for (const auto &e : m_entries)
+            if (m_chosen.contains(e.name)) {
+                b += e.extent;
+                folder |= e.folder;
+                if (icons.size() < 3)
+                    icons << (e.folder ? (e.icon.isEmpty() ? u"folder"_s : e.icon) : mimeIcon(e.mime));
+            }
+        return {{u"count"_s, howManyChosen()}, {u"icons"_s, icons}, {u"sizeText"_s, folder ? QString() : sizeText(b)}};
+    }
+    const auto c = singlePath();
+    const auto plain = !inTrash() && !inArchive();
+    const auto mime = QMimeDatabase().mimeTypeForName(p->folder ? u"inode/directory"_s : p->mime);
+    // The shared database does not translate the most common one
+    const auto kind = p->mime == u"text/plain"_s && !p->folder ? tr("Text") : mime.comment();
+    return {{u"count"_s, 1}, {u"label"_s, p->label}, {u"folder"_s, p->folder}, {u"icon"_s, p->folder ? (p->icon.isEmpty() ? u"folder"_s : p->icon) : mimeIcon(p->mime)},
+        {u"kind"_s, kind.left(1).toUpper() + kind.mid(1)}, {u"mime"_s, p->folder ? QString() : p->mime}, {u"address"_s, address(c)},
+        {u"sizeText"_s, !p->folder ? sizeText(p->extent) : p->count >= 0 ? tr("%n item(s)", nullptr, int(p->count)) : QString()},
+        {u"changedText"_s, dayDate(p->changed)}, {u"archive"_s, plain && !p->folder && core::is_archive(slice(p->name))},
+        {u"preview"_s, p->folder || !plain ? QString() : Previews::previewAddress(c, p->mime, p->changed, p->extent, 512)},
+        {u"where"_s, inTrash() ? QFile::decodeName(nameFrom(owner(p->original))) : owner(c) == m_path ? QString() : QFile::decodeName(nameFrom(owner(c)))}};
+}
+
+// Slow parts of the pane: pages, text, names in an archive
+void Folder::readContents()
+{
+    const auto *p = single();
+    if (!p || p->folder || inTrash() || inArchive())
+        return;
+    const auto c = singlePath();
+    m_threads.start([this, c, mime = p->mime, extent = p->extent, changed = p->changed] {
+        QVariantMap v;
+        const auto name = QFile::decodeName(c);
+        if (core::is_archive(slice(c))) {
+            const auto a = core::archive(slice(c));
+            const auto o = a->listing(slice(QByteArray()), false, core::BasedOn::Label, false);
+            QVariantList names;
+            for (const auto &e : o.entries)
+                if (names.size() < 6)
+                    names << QVariantMap{{u"label"_s, text(e.view_display)}, {u"folder"_s, e.folder}};
+            v = {{u"names"_s, names}, {u"more"_s, int(o.entries.size()) - int(names.size())}};
+        } else if (mime == u"application/pdf"_s) {
+            if (const auto d = Poppler::Document::load(name); d && !d->isLocked())
+                v = {{u"pages"_s, d->numPages()}, {u"page"_s, u"image://preview/%1/%2/512/"_s.arg(QString::fromLatin1(c.toHex())).arg(changed)}};
+        } else if (extent <= 65536 && QMimeDatabase().mimeTypeForName(mime).inherits(u"text/plain"_s)) {
+            QFile f(name);
+            if (f.open(QFile::ReadOnly)) {
+                const auto b = f.readAll();
+                QStringDecoder utf(QStringDecoder::Utf8);
+                const QString t = utf(b);
+                if (!utf.hasError() && !b.contains('\0'))
+                    v = {{u"text"_s, t}, {u"write"_s, QFileInfo(name).isWritable() && !b.contains('\r')}, {u"time"_s, QFileInfo(name).lastModified().toMSecsSinceEpoch()}};
+            }
+        }
+        else if (mime == u"image/jpeg"_s || mime == u"image/png"_s) {
+            // Others need a converted copy, that is what Photos does
+            QImageReader r(name);
+            const auto s = r.size();
+            if (s.isValid() && r.transformation() == QImageIOHandler::TransformationNone && qint64(s.width()) * s.height() <= 40'000'000)
+                v = {{u"wallpaper"_s, true}};
+            v[u"turns"_s] = QFileInfo(name).isWritable();
+        }
+        if (!v.isEmpty())
+            QMetaObject::invokeMethod(this, [this, c, v] { if (c == singlePath()) { m_contents = v; m_contents.insert(u"path"_s, c); Q_EMIT contentsChanged(); } }, Qt::QueuedConnection);
+    });
+}
+void Folder::rotate(bool toRight)
+{
+    const auto *p = single();
+    if (!p || inTrash() || inArchive())
+        return;
+    m_threads.start([this, c = singlePath(), mime = p->mime, toRight] {
+        const auto name = QFile::decodeName(c);
+        bool success = false;
+        if (QFile f(name); mime == u"image/jpeg"_s && f.open(QFile::ReadOnly)) {
+            auto b = f.readAll();
+            f.close();
+            success = turnJpeg(b, toRight);
+            QSaveFile v(name);
+            success = success && v.open(QFile::WriteOnly) && v.write(b) == b.size() && v.commit();
+        } else if (mime == u"image/png"_s) {
+            const auto o = QImage(name).transformed(QTransform().rotate(toRight ? 90 : -90));
+            QSaveFile v(name);
+            success = !o.isNull() && v.open(QFile::WriteOnly) && o.save(&v, "png") && v.commit();
+        }
+        if (!success)
+            QMetaObject::invokeMethod(this, [this, name] { m_work->reportError(tr("“%1” can't be rotated.").arg(QFileInfo(name).fileName())); }, Qt::QueuedConnection);
+        else
+            QMetaObject::invokeMethod(this, [this] { restore(); m_recentDelay.start(); }, Qt::QueuedConnection);
+    });
+}
+bool Folder::saveText(const QString &t)
+{
+    const auto name = QFile::decodeName(m_contents.value(u"path"_s).toByteArray());
+    if (name.isEmpty() || !m_contents.value(u"write"_s).toBool() || QFileInfo(name).lastModified().toMSecsSinceEpoch() != m_contents.value(u"time"_s).toLongLong())
+        return false;
+    QSaveFile f(name);
+    if (!f.open(QFile::WriteOnly) || f.write(t.toUtf8()) < 0 || !f.commit())
+        return false;
+    m_contents[u"time"_s] = QFileInfo(name).lastModified().toMSecsSinceEpoch();
+    return true;
+}
+
+void Folder::readRecent()
+{
+    if (!isHome() || m_matches)
+        return;
+    m_threads.start([this] {
+        QList<Entry> v;
+        QStringList folders;
+        for (const auto l : {QStandardPaths::DesktopLocation, QStandardPaths::DocumentsLocation, QStandardPaths::DownloadLocation, QStandardPaths::PicturesLocation, QStandardPaths::MusicLocation, QStandardPaths::MoviesLocation})
+            if (const auto d = QStandardPaths::writableLocation(l); d != QDir::homePath() && !folders.contains(d))
+                folders << d;
+        const auto add = [&](const QFileInfo &i) {
+            const auto time = i.lastModified().toSecsSinceEpoch();
+            if (v.size() >= 8 && time <= v.last().changed)
+                return;
+            Entry e{QFile::encodeName(i.filePath()), {}, i.fileName(), QMimeDatabase().mimeTypeForFile(i, QMimeDatabase::MatchExtension).name(), {}, false, i.isSymLink(), false, false, quint64(i.size()), time};
+            v.insert(std::upper_bound(v.begin(), v.end(), e, [](const Entry &a, const Entry &b) { return a.changed > b.changed; }), e);
+            v.resize(qMin<qsizetype>(v.size(), 8));
+        };
+        for (const auto &i : QDir(QDir::homePath()).entryInfoList(QDir::Files))
+            add(i);
+        // A huge library must not keep the disk busy
+        int budget = 20000;
+        for (const auto &d : folders)
+            for (QDirIterator i(d, QDir::Files, QDirIterator::Subdirectories); i.hasNext() && budget-- > 0;)
+                add(i.nextFileInfo());
+        QMetaObject::invokeMethod(this, [this, v] {
+            const auto same = [](const Entry &a, const Entry &b) { return a.name == b.name && a.changed == b.changed; };
+            if (std::equal(v.begin(), v.end(), m_recent.begin(), m_recent.end(), same))
+                return;
+            const auto before = m_recent.value(m_peeked).name;
+            m_recent = v;
+            if (m_peeked >= 0) {
+                m_peeked = -1;
+                for (int i = 0; i < v.size(); ++i)
+                    if (v[i].name == before)
+                        m_peeked = i;
+                Q_EMIT selectionChanged();
+            }
+            Q_EMIT recentChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+QVariantList Folder::recent() const
+{
+    QVariantList v;
+    for (const auto &e : m_recent)
+        v << QVariantMap{{u"path"_s, QString::fromLatin1(e.name.toHex())}, {u"label"_s, e.label}, {u"icon"_s, mimeIcon(e.mime)}, {u"changedText"_s, dayDate(e.changed)}, {u"preview"_s, Previews::previewAddress(e.name, e.mime, e.changed, e.extent)}};
+    return v;
+}
+void Folder::peek(int i)
+{
+    m_chosen.clear();
+    m_anchor = m_cursor = -1;
+    m_peeked = i >= 0 && i < m_recent.size() ? i : -1;
+    Q_EMIT cursorChanged();
+    selectionEdited();
+}
+void Folder::openRecent(int i) { if (i >= 0 && i < m_recent.size()) openFile(m_recent[i].name, m_recent[i].mime); }
+void Folder::showRecent(int i) { if (i >= 0 && i < m_recent.size()) go(owner(m_recent[i].name), nameFrom(m_recent[i].name)); }

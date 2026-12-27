@@ -23,7 +23,7 @@ Item {
     Row {
         visible: !pole.visible
         height: parent.height
-        IconButton { visible: path.first > 0; character: "following"; hintLabel: path.first > 0 && Folder.segments[path.first - 1] ? Folder.segments[path.first - 1].label : ""; tint: Tokens.text2; onTapped: Folder.goToSegment(path.first - 1) }
+        IconButton { visible: path.first > 0; character: "toLeft"; extent: 14; hintLabel: path.first > 0 && Folder.segments[path.first - 1] ? Folder.segments[path.first - 1].label : ""; tint: Tokens.text2; onTapped: Folder.goToSegment(path.first - 1) }
         Repeater {
             id: segments
             model: Folder.segments
@@ -35,7 +35,7 @@ Item {
                 visible: index >= path.first
                 implicitWidth: button.width + (index > 0 ? arrow.width : 0)
                 width: implicitWidth; height: Tokens.sizeControl
-                Item { id: arrow; visible: band.index > 0; width: 14; height: parent.height; Character { anchors.centerIn: parent; name: "toRight"; extent: 12; tint: Tokens.text2 } }
+                TextLabel { id: arrow; visible: band.index > 0; width: 8; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: Tokens.text3; text: "/" }
                 PushButton {
                     id: button
                     x: band.index > 0 ? arrow.width : 0

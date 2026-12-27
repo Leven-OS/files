@@ -21,6 +21,7 @@
 </context>
 <context><name>Sidebar</name>
   <message><source>Eject %1</source><translation>Vysunout %1</translation></message>
+  <message><source>%1 free</source><translation>volno %1</translation></message>
 </context>
 <context><name>PathBar</name>
   <message><source>Path to a folder</source><translation>Cesta ke složce</translation></message>
@@ -88,6 +89,17 @@
   <message><source>If you close the window, the rest will be canceled. What is already done stays, no file will be left half-written.</source><translation>Když okno zavřete, zbytek se zruší. Co je hotové, zůstane, a žádný soubor nezůstane rozepsaný.</translation></message>
   <message><source>Cancel and close</source><translation>Zrušit a zavřít</translation></message>
   <message><source>Keep going</source><translation>Pokračovat</translation></message>
+  <message><source>The wallpaper is set.</source><translation>Tapeta je nastavená.</translation></message>
+  <message><source>No device is connected</source><translation>Žádné zařízení není připojené</translation></message>
+  <message><source>Share</source><translation>Sdílet</translation></message>
+  <message><source>Share…</source><translation>Sdílet…</translation></message>
+  <message><source>Move</source><translation>Přesunout</translation></message>
+  <message><source>To trash</source><translation>Do koše</translation></message>
+  <message><source>Delete</source><translation>Smazat navždy</translation></message>
+  <message><source>Open in new tab</source><translation>Otevřít na nové kartě</translation></message>
+  <message><source>Preview</source><translation>Náhled</translation></message>
+  <message><source>Space</source><translation>mezerník</translation></message>
+  <message><source>New tab</source><translation>Nová karta</translation></message>
 </context>
 <context><name>ToolRow</name>
   <message><source>Extract all</source><translation>Rozbalit vše</translation></message>
@@ -102,6 +114,8 @@
   <message><source>Grid</source><translation>Mřížka</translation></message>
   <message><source>List</source><translation>Seznam</translation></message>
   <message><source>More</source><translation>Další</translation></message>
+  <message><source>New folder (Ctrl+Shift+N)</source><translation>Nová složka (Ctrl+Shift+N)</translation></message>
+  <message><source>Preview and details (Alt+P)</source><translation>Náhled a údaje (Alt+P)</translation></message>
 </context>
 <context><name>Contents</name>
   <message><source>Name</source><translation>Název</translation></message>
@@ -123,6 +137,8 @@
   <message><source>Loading…</source><translation>Načítám…</translation></message>
   <message><source>Ctrl+Z takes it back</source><translation>Ctrl+Z to vrátí zpět</translation></message>
   <message><source>Cancel</source><translation>Zrušit</translation></message>
+  <message numerus="yes"><source>%n selected</source><translation><numerusform>%n vybraná</numerusform><numerusform>%n vybrané</numerusform><numerusform>%n vybraných</numerusform></translation></message>
+  <message><source>Clear selection</source><translation>Zrušit výběr</translation></message>
 </context>
 <context><name>Spots</name>
   <message><source>Home</source><translation>Domů</translation></message>
@@ -198,6 +214,8 @@
   <message><source>“%1” couldn't be opened. No program for this kind of file may be installed.</source><translation>„%1“ se nepodařilo otevřít. Možná na tenhle druh souboru není nainstalovaný program.</translation></message>
   <message><source>%1 couldn't be started.</source><translation>%1 se nepodařilo spustit.</translation></message>
   <message><source>New folder</source><translation>Nová složka</translation></message>
+  <message><source>Text</source><translation>Text</translation></message>
+  <message><source>“%1” can't be rotated.</source><translation>„%1“ se nepodařilo otočit.</translation></message>
 </context>
 <context>
   <name>ArchivePassword</name>
@@ -207,5 +225,58 @@
   <message><source>Cancel</source><translation>Zrušit</translation></message>
   <message><source>Extract</source><translation>Rozbalit</translation></message>
   <message><source>The password didn't match. Check upper and lower case letters.</source><translation>Heslo nesedí. Zkontrolujte velká a malá písmena.</translation></message>
+</context>
+<context><name>Tabs</name>
+  <message><source>Open folders</source><translation>Otevřené složky</translation></message>
+  <message><source>New tab</source><translation>Nová karta</translation></message>
+  <message><source>Reopen closed tab</source><translation>Znovu otevřít zavřenou kartu</translation></message>
+  <message><source>Close tab</source><translation>Zavřít kartu</translation></message>
+  <message><source>New tab (Ctrl+T)</source><translation>Nová karta (Ctrl+T)</translation></message>
+</context>
+<context><name>Recents</name>
+  <message><source>Open</source><translation>Otevřít</translation></message>
+  <message><source>Show in its folder</source><translation>Ukázat ve složce</translation></message>
+  <message><source>Share</source><translation>Sdílet</translation></message>
+  <message><source>Copy</source><translation>Kopírovat</translation></message>
+  <message><source>Move to trash</source><translation>Do koše</translation></message>
+  <message><source>Recent</source><translation>Naposledy</translation></message>
+  <message><source>Folders</source><translation>Složky</translation></message>
+</context>
+<context><name>Job</name>
+  <message><source>Cancel</source><translation>Zrušit</translation></message>
+</context>
+<context><name>Pane</name>
+  <message><source>Search</source><translation>Hledání</translation></message>
+  <message><source>Loading…</source><translation>Načítám…</translation></message>
+  <message><source>Select a file to see what is inside.</source><translation>Vyberte soubor a tady uvidíte, co v něm je.</translation></message>
+  <message numerus="yes"><source>and %n more</source><translation><numerusform>a %n další</numerusform><numerusform>a %n další</numerusform><numerusform>a %n dalších</numerusform></translation></message>
+  <message><source>Contents of the file</source><translation>Obsah souboru</translation></message>
+  <message><source>Previous page</source><translation>Předchozí strana</translation></message>
+  <message><source>Next page</source><translation>Další strana</translation></message>
+  <message><source>page %1 of %2</source><translation>strana %1 z %2</translation></message>
+  <message><source>Not saved, the file changed in the meantime</source><translation>Neuloženo, soubor se mezitím změnil</translation></message>
+  <message><source>Saved</source><translation>Uloženo</translation></message>
+  <message><source>You can edit the text right here</source><translation>Text můžete rovnou upravit</translation></message>
+  <message><source>Extract here</source><translation>Rozbalit sem</translation></message>
+  <message><source>Set as wallpaper</source><translation>Dát na plochu</translation></message>
+  <message numerus="yes"><source>%n selected</source><translation><numerusform>%n vybraná</numerusform><numerusform>%n vybrané</numerusform><numerusform>%n vybraných</numerusform></translation></message>
+  <message><source>Kind</source><translation>Druh</translation></message>
+  <message><source>Size</source><translation>Velikost</translation></message>
+  <message><source>Changed</source><translation>Změněno</translation></message>
+  <message><source>Was in</source><translation>Bylo ve složce</translation></message>
+  <message><source>In folder</source><translation>Ve složce</translation></message>
+  <message><source>Open</source><translation>Otevřít</translation></message>
+  <message><source>Share</source><translation>Sdílet</translation></message>
+  <message><source>Left</source><translation>Vlevo</translation></message>
+  <message><source>Right</source><translation>Vpravo</translation></message>
+  <message><source>Rotate left</source><translation>Otočit doleva</translation></message>
+  <message><source>Rotate right</source><translation>Otočit doprava</translation></message>
+</context>
+<context><name>Look</name>
+  <message><source>Previous</source><translation>Předchozí</translation></message>
+  <message><source>Next</source><translation>Další</translation></message>
+  <message><source>page %1 of %2</source><translation>strana %1 z %2</translation></message>
+  <message><source>Open</source><translation>Otevřít</translation></message>
+  <message><source>Close</source><translation>Zavřít</translation></message>
 </context>
 </TS>

@@ -4,24 +4,27 @@ import QtQuick
 import Design
 import FilesApp.Core
 
-StatusLine {
+// Bottom row when the side pane is closed: how much is here, or what to do with the selection
+Item {
     id: status
-    readonly property bool working: Work.shown
-    text: working ? Work.progress : Work.messageText || Folder.summary
-    toRight: working ? "" : Folder.loading ? (Folder.searched_text ? qsTr("Searching…") : qsTr("Loading…")) : Work.messageText && Work.messageUndoable ? qsTr("Ctrl+Z takes it back") : ""
-    Rectangle {
-        visible: status.working
-        width: Work.ratio >= 0 ? parent.width * Work.ratio : parent.width; height: 2
-        color: Tokens.accent; opacity: Work.ratio >= 0 ? 1 : 0.35
-        Behavior on width { NumberAnimation { duration: Tokens.durationInstant } }
-        Accessible.role: Accessible.ProgressBar
-        Accessible.name: Work.progress
+    required property var window
+    implicitHeight: 48
+    readonly property int chosen: Folder.detail.count || 0
+    Rectangle { width: parent.width; height: 1; color: Tokens.line }
+    TextLabel { visible: status.chosen === 0; x: Tokens.space4; anchors.verticalCenter: parent.verticalCenter; styleName: "male"; font.features: ({ "tnum": 1 }); text: Folder.loading ? (Folder.searched_text ? qsTr("Searching…") : qsTr("Loading…")) : Folder.summary }
+    Row {
+        visible: status.chosen > 0
+        anchors { left: parent.left; leftMargin: Tokens.space2; verticalCenter: parent.verticalCenter }
+        TextLabel { visible: status.chosen > 1; anchors.verticalCenter: parent.verticalCenter; leftPadding: Tokens.space2; rightPadding: Tokens.space2; styleName: "emphasis"; text: qsTr("%n selected", "", status.chosen) }
+        Repeater {
+            model: status.window ? status.window.commands.length : 0
+            TextButton {
+                id: button
+                required property int index
+                readonly property var co: status.window.commands[index] || ({ text: "", character: "" })
+                backdrop: "transparent"; character: status.width > 620 ? co.character : ""; text: co.text; onTapped: co.action(button)
+            }
+        }
     }
-    IconButton {
-        visible: status.working
-        anchors { right: parent.right; rightMargin: Tokens.space2; verticalCenter: parent.verticalCenter }
-        width: 28; height: 28; corner: Tokens.radiusXs
-        character: "closeAction"; extent: 14; hintLabel: qsTr("Cancel")
-        onTapped: Work.cancel()
-    }
+    IconButton { visible: status.chosen > 0; anchors { right: parent.right; rightMargin: Tokens.space2; verticalCenter: parent.verticalCenter } character: "closeAction"; extent: 16; hintLabel: qsTr("Clear selection"); onTapped: Folder.cancelSelection() }
 }

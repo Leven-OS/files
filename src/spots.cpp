@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QHash>
 #include <QStandardPaths>
+#include <cmath>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -75,6 +76,11 @@ void Spots::load()
             if (std::any_of(external.cbegin(), external.cend(), [&](const QVariant &f) { return f.toMap()[u"path"_s].toByteArray() == bytes(d.path); }))
                 continue;
             add(bytes(d.path), d.system ? tr("System") : text(d.label), "disk", first);
+            if (auto m = v.last().toMap(); d.total > 0) {
+                m[u"used"_s] = std::round(100.0 * double(d.total - qMin(d.is_vacant, d.total)) / double(d.total)) / 100;
+                m[u"vacant"_s] = sizeText(d.is_vacant);
+                v.last() = m;
+            }
             first = false;
         }
         for (const auto &f : external) {

@@ -8,7 +8,9 @@ FocusScope {
     id: contents
     required property var window
     readonly property bool writer: editor.visible
-    readonly property bool grid: Folder.grid
+    // Home shows folders as cards under the recent files
+    readonly property bool cards: Folder.home && Folder.searched_text === "" && !Selection.is_active
+    readonly property bool grid: Folder.grid || cards
     readonly property Flickable view: grid ? tile : list
     readonly property bool withLocation: Folder.inTrash || Folder.searched_text !== ""
     property int hoveredOne: -1
@@ -18,6 +20,7 @@ FocusScope {
     function rename(i) { if (i < 0 || Folder.inTrash || Folder.inArchive) return; reveal(i); editor.begin(i) }
     function reveal(i) { if (grid) tile.positionViewAtIndex(i, GridView.Contain); else list.positionViewAtIndex(i, ListView.Contain) }
     function zoomIn(o) {
+        if (cards) return
         if (!grid) { if (o > 0) Folder.grid = true; return }
         const v = [48, 64, 96, 128, 192], i = v.findIndex(x => x >= Folder.tileSize) + o
         if (i >= 0 && i < v.length) Folder.tileSize = v[i]
@@ -48,11 +51,9 @@ FocusScope {
         Character { visible: header.isValid; x: header.toRight ? headerLabel.x - width - 4 : headerLabel.x + headerLabel.width + 4; anchors.verticalCenter: parent.verticalCenter; name: Folder.descending ? "down" : "up"; extent: 12; stroke: 2.4; tint: Tokens.text2 }
     }
 
-    PreviewRibbon { id: pas; contents: contents; width: parent.width }
     Rectangle {
         id: head
-        y: pas.height
-        color: Tokens.bar
+        color: "transparent"
         visible: !contents.grid
         width: parent.width; height: visible ? 36 : 0
         Header { x: layoutPlan.titleX - Tokens.space2; anchors.verticalCenter: parent.verticalCenter; width: Math.min(layoutPlan.titleWidth, 160); based_on: 0; hintLabel: qsTr("Name") }
@@ -64,7 +65,7 @@ FocusScope {
     Item {
         id: keyHandler
         focus: true
-        anchors { fill: parent; topMargin: pas.height + head.height }
+        anchors { fill: parent; topMargin: head.height }
         Accessible.role: Accessible.List
         Accessible.name: Folder.label
         clip: true
@@ -83,22 +84,28 @@ FocusScope {
         QtObject { id: layoutWrapper; readonly property var r: layoutPlan }
         GridView {
             id: tile
-            readonly property int least: Folder.tileSize + 2 * Tokens.space4
+            readonly property int least: contents.cards ? 232 : Folder.tileSize + 2 * Tokens.space4
             readonly property int column_count: Math.max(1, Math.floor((width - leftMargin - rightMargin) / least))
             visible: contents.grid
             anchors.fill: parent
-            leftMargin: Tokens.space2; rightMargin: Tokens.space3; topMargin: Tokens.space2; bottomMargin: Tokens.space4
-            cellWidth: Math.floor((width - leftMargin - rightMargin) / column_count); cellHeight: Folder.tileSize + 60
+            leftMargin: contents.cards ? Tokens.space3 : Tokens.space2; rightMargin: Tokens.space3; topMargin: contents.cards ? Math.max(Tokens.space2, recents.height) : Tokens.space2; bottomMargin: Tokens.space4
+            cellWidth: Math.floor((width - leftMargin - rightMargin) / column_count); cellHeight: contents.cards ? 76 : Folder.tileSize + 60
             model: visible ? Folder : null
             boundsBehavior: Flickable.StopAtBounds
             cacheBuffer: 400
-            delegate: Tile { width: tile.cellWidth; height: tile.cellHeight; side: Folder.tileSize; hoveredOne: contents.hoveredOne === index; cursor: contents.byKeyboard && keyHandler.activeFocus && Folder.cursor === index; goal: contents.dropTarget === index }
+            onTopMarginChanged: if (contentY <= 0 && !moving) contentY = -topMargin
+            delegate: contents.cards ? card : one
+        }
+        Component { id: card; Card { width: tile.cellWidth; height: tile.cellHeight; hoveredOne: contents.hoveredOne === index; cursor: contents.byKeyboard && keyHandler.activeFocus && Folder.cursor === index; goal: contents.dropTarget === index } }
+        Component {
+            id: one
+            Tile { width: tile.cellWidth; height: tile.cellHeight; side: Folder.tileSize; hoveredOne: contents.hoveredOne === index; cursor: contents.byKeyboard && keyHandler.activeFocus && Folder.cursor === index; goal: contents.dropTarget === index }
         }
 
         MouseArea {
             id: mouse
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.BackButton | Qt.ForwardButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton | Qt.BackButton | Qt.ForwardButton
             hoverEnabled: true
             preventStealing: true
             property int tappedEntry: -1
@@ -118,7 +125,10 @@ FocusScope {
                 keyHandler.forceActiveFocus()
                 if (u.button === Qt.BackButton) return Folder.back()
                 if (u.button === Qt.ForwardButton) return Folder.forward()
-                const i = lineAt(u.x, u.y), ctrl = !!(u.modifiers & Qt.ControlModifier), shift = !!(u.modifiers & Qt.ShiftModifier)
+                const under = lineAt(u.x, u.y)
+                if (Folder.busy(under)) { const p = contents.view.itemAtIndex(under), at = p.mapFromItem(mouse, u.x, u.y); tappedEntry = -1; if (u.button === Qt.LeftButton && at.x > p.width - 56) Folder.cancelPack(under); return }
+                if (u.button === Qt.MiddleButton) { if (Folder.isFolder(under)) Folder.newTab(under); return }
+                const i = under, ctrl = !!(u.modifiers & Qt.ControlModifier), shift = !!(u.modifiers & Qt.ShiftModifier)
                 tappedEntry = i; snoozed = -1; draggingFile = false; draggingRectangle = false
                 od = Qt.point(u.x + contents.view.contentX, u.y + contents.view.contentY)
                 if (u.button === Qt.RightButton) {
@@ -173,13 +183,14 @@ FocusScope {
                     const h = Tokens.sizeFileRow
                     for (let i = Math.max(0, Math.floor((y1 - p.originY) / h)); i <= Math.min(Folder.count - 1, Math.floor((y2 - p.originY) / h)); i++) v.push(i)
                 } else {
-                    const s = tile.column_count, w = tile.cellWidth, h = tile.cellHeight, m = Tokens.space2
+                    const s = tile.column_count, w = tile.cellWidth, h = tile.cellHeight, m = tile.leftMargin
                     for (let r = Math.max(0, Math.floor((y1 - p.originY + m) / h)); r <= Math.floor((y2 - p.originY - m) / h); r++)
                         for (let c = Math.max(0, Math.floor((x1 + m) / w)); c <= Math.min(s - 1, Math.floor((x2 - m) / w)); c++) if (r * s + c < Folder.count) v.push(r * s + c)
                 }
                 Folder.rectangle(v)
             }
         }
+        Recents { id: recents; window: contents.window; visible: contents.cards && any; width: parent.width; y: -tile.contentY - tile.topMargin; onOpened: { contents.byKeyboard = false } }
         DropArea {
             id: dropArea
             anchors.fill: parent
@@ -224,9 +235,9 @@ FocusScope {
         Renaming {
             id: editor
             function closedByOther() { if (visible) keyHandler.forceActiveFocus() }
-            x: contents.grid ? cell.x + 4 : layoutPlan.titleX - Tokens.space2 - 1
-            y: contents.grid ? cell.y + Folder.tileSize + 12 : cell.y + 4
-            width: contents.grid ? tile.cellWidth - 8 : Math.min(layoutPlan.titleWidth + Tokens.space2, 420)
+            x: contents.cards ? cell.x + tile.leftMargin + 56 : contents.grid ? cell.x + 4 : layoutPlan.titleX - Tokens.space2 - 1
+            y: contents.cards ? cell.y + 22 : contents.grid ? cell.y + Folder.tileSize + 12 : cell.y + 4
+            width: contents.cards ? tile.cellWidth - 72 : contents.grid ? tile.cellWidth - 8 : Math.min(layoutPlan.titleWidth + Tokens.space2, 420)
             readonly property point cell: {
                 const p = contents.view
                 return contents.grid ? Qt.point((line % tile.column_count) * tile.cellWidth - p.contentX, p.originY + Math.floor(line / tile.column_count) * tile.cellHeight - p.contentY)
@@ -237,7 +248,7 @@ FocusScope {
 
         Column {
             visible: Folder.isDone && !Folder.loading && Folder.count === 0
-            x: Tokens.space4; y: Tokens.space4
+            x: Tokens.space4; y: Tokens.space4 + (contents.cards ? recents.height : 0)
             spacing: Tokens.space3
             TextLabel { text: Folder.error || (Folder.searched_text ? qsTr("Nothing found.") : Folder.inTrash ? qsTr("The trash is empty.") : Folder.inArchive ? qsTr("There is nothing here.") : qsTr("The folder is empty.")) }
             PushButton {
@@ -272,7 +283,7 @@ FocusScope {
             case Qt.Key_F2: if (Folder.howManyChosen === 1) contents.rename(Folder.cursor); break
             // Holding the key deletes only once
             case Qt.Key_Delete: if (!u.isAutoRepeat && !Selection.is_active) { if (shift || Folder.inTrash) contents.window.erase(); else Folder.toTrash() } break
-            case Qt.Key_Space: if (k >= 0) Folder.selection(k, true, false); break
+            case Qt.Key_Space: if (ctrl) { if (k >= 0) Folder.selection(k, true, false) } else contents.window.look(); break
             case Qt.Key_Escape: if (Folder.searched_text) Folder.searched_text = ""; else Folder.cancelSelection(); break
             case Qt.Key_Menu: case Qt.Key_F10:
                 if (u.key === Qt.Key_F10 && !shift) { u.accepted = false; break }

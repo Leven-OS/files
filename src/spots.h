@@ -17,6 +17,8 @@ public:
     ~Spots() override;
     Q_INVOKABLE void attach(int spot);
     Q_INVOKABLE void eject(int spot);
+    // Free space changes with every job
+    void refresh() { load(); }
     QVariantList spots() const { return m_spots; }
     static QString folderIcon(const QByteArray &path);
 Q_SIGNALS:

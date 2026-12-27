@@ -36,6 +36,7 @@ class Work : public QObject
     Q_PROPERTY(bool is_running READ is_running NOTIFY changed)
     // Shown only after a while, quick jobs must not flash
     Q_PROPERTY(bool shown READ shown NOTIFY changed)
+    Q_PROPERTY(bool packing READ packing NOTIFY changed)
     Q_PROPERTY(QString progress READ progress NOTIFY changed)
     Q_PROPERTY(qreal ratio READ ratio NOTIFY changed)
     Q_PROPERTY(QString messageText READ messageText NOTIFY changed)
@@ -49,6 +50,9 @@ class Work : public QObject
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
 public:
     using Beginning = std::function<rust::Box<core::Job>(const core::Core &)>;
+    // Packing is followed by the row of the new archive
+    void pack(const QByteArray &goal, Beginning z) { Todo u{std::move(z), {}, {}, {}}; u.goal = goal; enqueue(std::move(u), true); }
+    void cancelPack(const QByteArray &goal);
     explicit Work(QObject *parent = nullptr);
     const core::Core &core() const { return *m_core; }
     void launch(Beginning z, bool queued) { enqueue({std::move(z), {}, {}, {}}, queued); }
@@ -58,6 +62,7 @@ public:
 
     bool is_running() const { return !m_runningJobs.empty() || !m_series.empty(); }
     bool shown() const { return m_shown; }
+    bool packing() const { return m_packing; }
     QString progress() const { return m_progress; }
     qreal ratio() const { return m_ratio; }
     QString messageText() const { return m_messageText; }
@@ -85,9 +90,11 @@ Q_SIGNALS:
     void changed();
     void conflictChanged();
     void lockedChanged();
+    void packProgress(const QByteArray &goal, qreal ratio);
+    void packEnd(const QByteArray &goal, bool success);
     void done(core::Work work, const QList<QByteArray> &created_items, bool back);
 private:
-    struct Todo { Beginning beginning; QByteArray archive; WithPassword withPassword; std::string secret; bool wasEntered = false; };
+    struct Todo { Beginning beginning; QByteArray archive; WithPassword withPassword; std::string secret; bool wasEntered = false; QByteArray goal = {}; };
     struct RunningJobs {
         rust::Box<core::Job> u;
         QElapsedTimer time;
@@ -112,7 +119,7 @@ private:
     const core::Job *m_fromQueue = nullptr;
     const core::Job *m_asking = nullptr;
     QTimer m_tick, m_dimTimer;
-    bool m_shown = false, m_undoable = false;
+    bool m_packing = false, m_shown = false, m_undoable = false;
     QString m_progress, m_messageText, m_error;
     qreal m_ratio = -1;
     QVariantMap m_conflict;

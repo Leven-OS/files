@@ -9,6 +9,7 @@
 #include "launches.h"
 #include "selection.h"
 #include <KWindowSystem>
+#include <poppler-qt6.h>
 #include <cstdlib>
 #include <QTimer>
 
@@ -41,6 +42,7 @@ int main(int argc, char **argv)
                     KWindowSystem::setMainWindow(window, selection->owner());
             });
         }
+        Poppler::setDebugErrorFunction([](const QString &, const QVariant &) {}, {});
         folder->begin(arguments);
     });
 }
