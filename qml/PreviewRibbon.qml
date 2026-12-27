@@ -33,7 +33,7 @@ Item {
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: 32; color: shot.chosenOne ? Tokens.chosenCount : Qt.alpha(Tokens.shadow, 0.62)
-                TextLabel { anchors { left: parent.left; right: parent.right; leftMargin: Tokens.space3; rightMargin: Tokens.space3; verticalCenter: parent.verticalCenter } styleName: "male"; color: shot.chosenOne ? Tokens.text : Tokens.onFill; text: shot.co.label; elide: Text.ElideMiddle }
+                TextLabel { anchors { left: parent.left; right: parent.right; leftMargin: Tokens.space3; rightMargin: Tokens.space3; verticalCenter: parent.verticalCenter } styleName: "male"; color: shot.chosenOne ? Tokens.text : Tokens.fillText; text: shot.co.label; elide: Text.ElideMiddle }
             }
             Rectangle { anchors.fill: parent; visible: mouse.containsMouse && !shot.chosenOne; color: Tokens.hover }
             MouseArea {
