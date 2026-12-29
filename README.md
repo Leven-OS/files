@@ -2,6 +2,8 @@
 
 The file manager. Part of [Leven OS](https://github.com/Leven-OS).
 
+![Files](docs/screenshot.png)
+
 ## What it does
 - Browse folders with a sidebar, path bar and previews
 - Copy, move, rename and compress; conflicts offer skip, keep both, merge or replace
@@ -19,6 +21,15 @@ Translations are in `translations/` folders; texts in code are English.
 
 ## Depends on
 [design](https://github.com/Leven-OS/design) (elements and colours), [platform](https://github.com/Leven-OS/platform) (`services`).
+
+## Install
+Ubuntu 26.04. Download `leven-files` from [Releases](https://github.com/Leven-OS/files/releases) and `leven-design` from [design](https://github.com/Leven-OS/design/releases), then:
+
+```bash
+sudo apt install ./leven-design_*.deb ./leven-files_*.deb
+```
+
+Flatpak: no: a file manager needs the whole disk, drives, trash and other apps.
 
 ## Build and test
 Ubuntu 26.04 with Qt 6 and KF6.
