@@ -63,6 +63,16 @@ void Work::following()
     m_fromQueue = &*m_runningJobs.back().u;
 }
 
+void Work::cancelPack(const QByteArray &goal)
+{
+    for (const auto &b : m_runningJobs)
+        if (b.todo.goal == goal)
+            return b.u->cancel();
+    if (std::erase_if(m_series, [&](const Todo &u) { return u.goal == goal; }))
+        Q_EMIT packEnd(goal, false);
+    Q_EMIT changed();
+}
+
 void Work::step()
 {
     for (size_t i = 0; i < m_runningJobs.size();) {
@@ -82,13 +92,15 @@ void Work::step()
         complete(b);
     }
     following();
-    m_shown = false;
+    m_shown = m_packing = false;
     for (const auto &b : m_runningJobs) {
         const auto s = b.u->status();
+        if (!b.todo.goal.isEmpty())
+            Q_EMIT packProgress(b.todo.goal, s.phase == core::Phase::Completion ? 1 : s.phase == core::Phase::Transfer && s.total_bytes > 0 ? qreal(s.byte_count) / qreal(s.total_bytes) : 0);
         if (s.waiting && !m_asking) {
             m_asking = &*b.u;
             const auto t = b.u->conflict();
-            const auto dayDate = [](qint64 c) { return QLocale().toString(QDateTime::fromSecsSinceEpoch(c), u"d. M. yyyy H:mm"_s); };
+            const auto dayDate = [](qint64 c) { return QLocale().toString(QDateTime::fromSecsSinceEpoch(c), QLocale::ShortFormat); };
             m_conflict = {{u"label"_s, text(t.label)}, {u"folder"_s, t.folder}, {u"canReplace"_s, t.can_replace}, {u"toTrash"_s, t.to_trash},
                 {u"oldSize"_s, sizeText(t.old_size)}, {u"oldDate"_s, dayDate(t.old_changed)},
                 {u"newSize"_s, sizeText(t.new_size)}, {u"newDate"_s, dayDate(t.new_changed)}, {u"newer"_s, t.new_changed > t.old_changed ? 1 : t.new_changed < t.old_changed ? -1 : 0}};
@@ -96,6 +108,7 @@ void Work::step()
         }
         if (!m_shown && !s.waiting && b.time.elapsed() > 300) {
             m_shown = true;
+            m_packing = s.work == P::Packing;
             m_progress = progressDescription(s);
             m_activity = activityDescription(s);
             m_ratio = s.phase != core::Phase::Transfer ? -1 : s.total_bytes > 0 ? qreal(s.byte_count) / qreal(s.total_bytes) : s.total_entries > 0 ? qreal(s.entry_count) / qreal(s.total_entries) : -1;
@@ -168,6 +181,8 @@ void Work::complete(const RunningJobs &b)
     QList<QByteArray> created_items;
     for (const auto &c : v.created_items)
         created_items << bytes(c.b);
+    if (!b.todo.goal.isEmpty())
+        Q_EMIT packEnd(b.todo.goal, created_items.contains(b.todo.goal));
     Q_EMIT done(s.work, created_items, s.back);
 }
 

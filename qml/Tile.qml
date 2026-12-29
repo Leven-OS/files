@@ -12,6 +12,7 @@ Item {
     required property bool mutedLook
     required property bool link
     required property string preview
+    required property real progress
     property int side: 96
     property bool hoveredOne: false
     property bool cursor: false
@@ -26,6 +27,8 @@ Item {
         color: tile.chosenCount ? Tokens.chosenCount : tile.goal ? Tokens.is_active : tile.hoveredOne ? Tokens.hover : "transparent"
         border { width: tile.goal ? Tokens.focusWidth : tile.cursor ? 1 : 0; color: tile.goal ? Tokens.accent : Tokens.fieldMargin }
     }
+    Finish { id: finish; anchors { fill: parent; margins: 2 } line: tile.index; progress: tile.progress }
+    Character { z: 1; visible: finish.checked || tile.progress >= 0 && tile.hoveredOne; anchors { right: parent.right; top: parent.top; margins: 12 } name: finish.checked ? "checkmark" : "closeAction"; extent: 16; tint: finish.checked ? Tokens.accent : Tokens.text }
     Item {
         id: spot
         anchors.horizontalCenter: parent.horizontalCenter
