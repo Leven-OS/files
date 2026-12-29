@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <atomic>
+#include <poppler-qt6.h>
 
 using namespace Qt::StringLiterals;
 
@@ -20,7 +21,7 @@ constexpr quint64 MaxFile = 200ull << 20;
 class Answer : public QQuickImageResponse, public QRunnable
 {
 public:
-    Answer(const QByteArray &path, qint64 changed, int side) : m_path(path), m_changed(changed), Side(side) { setAutoDelete(false); }
+    Answer(const QByteArray &path, qint64 changed, int side, int page) : m_path(path), m_changed(changed), Side(side), m_page(page) { setAutoDelete(false); }
     QQuickTextureFactory *textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(m_picture); }
     QString errorString() const override { return m_picture.isNull() ? u"no thumbnail"_s : QString(); }
     void cancel() override { m_enough = true; }
@@ -31,8 +32,23 @@ public:
         Q_EMIT finished();
     }
 private:
+    // One page of a document for the side pane, not cached
+    void loadPage()
+    {
+        const auto d = Poppler::Document::load(QFile::decodeName(m_path));
+        const auto s = d && !d->isLocked() ? d->page(m_page) : nullptr;
+        if (!s || m_enough)
+            return;
+        d->setRenderHint(Poppler::Document::Antialiasing);
+        d->setRenderHint(Poppler::Document::TextAntialiasing);
+        const auto v = s->pageSizeF();
+        const double dpi = 72.0 * 2 * Side / qMax(1.0, qMax(v.width(), v.height()));
+        m_picture = s->renderToImage(dpi, dpi);
+    }
     void load()
     {
+        if (m_page >= 0)
+            return loadPage();
         const QByteArray uri = "file://" + m_path.toPercentEncoding("/!$&'()*+,:=@");
         const QString folder = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + (Side > 256 ? u"/thumbnails/x-large"_s : u"/thumbnails/large"_s);
         const QString saved = folder + u'/' + QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex()) + u".png"_s;
@@ -68,7 +84,7 @@ private:
     QByteArray m_path;
     qint64 m_changed;
     // 256 or 512, the standard knows no other sizes
-    const int Side;
+    const int Side, m_page;
     QImage m_picture;
     std::atomic_bool m_enough = false;
 };
@@ -82,7 +98,7 @@ Previews::Previews()
 QQuickImageResponse *Previews::requestImageResponse(const QString &id, const QSize &)
 {
     const auto parts = id.split(u'/');
-    auto *o = new Answer(QByteArray::fromHex(parts.value(0).toLatin1()), parts.value(1).toLongLong(), parts.value(2) == u"512" ? 512 : 256);
+    auto *o = new Answer(QByteArray::fromHex(parts.value(0).toLatin1()), parts.value(1).toLongLong(), parts.value(2) == u"512" ? 512 : 256, parts.size() > 3 ? parts[3].toInt() : -1);
     m_threads.start(o);
     return o;
 }

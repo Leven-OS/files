@@ -10,7 +10,7 @@ Rectangle {
     property string error
     signal done()
     readonly property bool allowed: !Folder.inTrash && !Folder.inArchive && (Selection.saveOption ? name.text.trim() !== "" : Selection.folders ? Selection.more || Folder.howManyChosen < 2 : Folder.howManyChosen > 0 && (Selection.more || Folder.howManyChosen === 1))
-    height: column.height + 2 * Tokens.space3
+    implicitHeight: column.height + 2 * Tokens.space3
     color: Tokens.bar
     function takeFocus() { name.takeFocus() }
     function confirm() { error = allowed ? Selection.confirm(name.text) : "" }

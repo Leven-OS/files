@@ -97,6 +97,10 @@ pub(crate) mod most {
         fn drives() -> Vec<Disk>;
         fn is_archive(name: &[u8]) -> bool;
         fn search_key(text: &str) -> String;
+        /// Name order of the list, for a row that is not on the disk yet
+        fn precedes(a: &str, b: &str) -> bool;
+        /// First name that is not taken
+        fn vacant(path: &[u8]) -> Vec<u8>;
 
         /// Browsing an archive without extracting; inner paths have no leading slash, empty = root
         type Archive;
@@ -150,6 +154,13 @@ pub(crate) mod most {
 
 use operations::same_disk;
 use sorting::search_key;
+fn precedes(a: &str, b: &str) -> bool {
+    sorting::key(a) < sorting::key(b)
+}
+fn vacant(c: &[u8]) -> Vec<u8> {
+    let c = path(c);
+    if c.symlink_metadata().is_ok() { bytes(&titles::vacant(&c, false)) } else { bytes(&c) }
+}
 
 pub(crate) use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
