@@ -2,6 +2,8 @@
 
 The file manager. Part of [Leven OS](https://github.com/Leven-OS).
 
+![Files](docs/screenshot.png)
+
 ## What it does
 - Browse folders with a sidebar, path bar and previews
 - Copy, move, rename and compress; conflicts offer skip, keep both, merge or replace
