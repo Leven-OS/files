@@ -157,10 +157,12 @@ FocusScope {
                     rectangle.align()
                 }
             }
-            onReleased: { if (snoozed >= 0 && !draggingFile && !draggingRectangle) Folder.selection(snoozed, false, false); end() }
+            property bool dragged: false
+            onReleased: { dragged = draggingFile || draggingRectangle; if (snoozed >= 0 && !dragged) Folder.selection(snoozed, false, false); end() }
+            onClicked: u => { if (Application.styleHints.singleClickActivation && !dragged && u.button === Qt.LeftButton && !(u.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) { const i = lineAt(u.x, u.y); if (i >= 0) Folder.open_up(i) } }
             onCanceled: end()
             function end() { draggingRectangle = false; draggingFile = false; snoozed = -1; tappedEntry = -1; recompute() }
-            onDoubleClicked: u => { if (u.button === Qt.LeftButton && !(u.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) { end(); const i = lineAt(u.x, u.y); if (i >= 0) Folder.open_up(i) } }
+            onDoubleClicked: u => { if (u.button === Qt.LeftButton && !Application.styleHints.singleClickActivation && !(u.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) { end(); const i = lineAt(u.x, u.y); if (i >= 0) Folder.open_up(i) } }
             onWheel: u => { if (u.modifiers & Qt.ControlModifier) contents.zoomIn(u.angleDelta.y > 0 ? 1 : -1); else u.accepted = false }
             Connections { target: contents.view; function onContentYChanged() { mouse.recompute(); if (mouse.draggingRectangle) rectangle.align() } }
             Timer {
